@@ -106,7 +106,7 @@ func (m *vdbe) segHashAggWalk(p *ReadOnlyPager, tbl *resolvedTable, plan *segGro
 	}
 	// sumsFree: no order of the rows changes a sum, which is all of the
 	// scan's order the aggregates read.
-	sumsFree := plan.intOrderFree && len(deltaLive) == 0 && !segAnySkips(skips) && segIntSumsOrderFree(segs, plan.argCols)
+	sumsFree := plan.intOrderFree && deltaLive.len() == 0 && !segAnySkips(skips) && segIntSumsOrderFree(segs, plan.argCols)
 	if plan.intOrderFree && !sumsFree && plan.pkOrder == 0 {
 		return false
 	}
@@ -138,7 +138,7 @@ func (m *vdbe) segHashAggWalk(p *ReadOnlyPager, tbl *resolvedTable, plan *segGro
 		return false
 	}
 	if pk != nil && !sumsFree {
-		return len(deltaLive) == 0 && !segAnySkips(skips) && m.segHashAggWalkPK(segs, plan, w, pk, row, rowids, keyVals)
+		return deltaLive.len() == 0 && !segAnySkips(skips) && m.segHashAggWalkPK(segs, plan, w, pk, row, rowids, keyVals)
 	}
 	for si, s := range segs {
 		skip, sk := skips[si], 0
@@ -232,14 +232,12 @@ func (m *vdbe) segHashAggWalk(p *ReadOnlyPager, tbl *resolvedTable, plan *segGro
 	// cannot represent as an int64 declines the WHOLE statement rather than
 	// contributing a wrong one, which is the same bargain every block read here
 	// already makes.
-	if len(deltaLive) > 0 {
-		rids := make([]int64, 0, len(deltaLive))
-		for rid := range deltaLive {
-			rids = append(rids, rid)
-		}
-		slices.Sort(rids)
+	if deltaLive.len() > 0 {
+		rids := deltaLive.rowids()
+		var buf []Value
 		for _, rid := range rids {
-			vals := deltaLive[rid]
+			buf = deltaLive.decode(deltaLive.at[rid], buf, allColumns)
+			vals := buf
 			if !w.empty() {
 				matched, served := w.matchRow(vals)
 				if !served {
@@ -351,12 +349,12 @@ func segIntSumsOrderFree(segs []*segment, cols []int) bool {
 
 // segRowsInRowidOrder reports whether segs' rows and then the log's live
 // ones, by rowid, are a rowid table's rows in rowid order.
-func segRowsInRowidOrder(segs []*segment, deltaLive map[int64][]Value) bool {
+func segRowsInRowidOrder(segs []*segment, deltaLive *deltaRows) bool {
 	if !segsInRowidOrder(segs) {
 		return false
 	}
 	last := segsLastRowid(segs)
-	for rid := range deltaLive {
+	for rid := range deltaLive.keys() {
 		if rid <= last {
 			return false
 		}
@@ -369,7 +367,7 @@ func segRowsInRowidOrder(segs []*segment, deltaLive map[int64][]Value) bool {
 // integers -- two that compare equal are identical -- whose magnitudes add
 // up within int64 in any order (segIntSumsOrderFree), the log's rows among
 // them.
-func segGroupOrderFree(segs []*segment, plan *segGroupPlan, deltaLive map[int64][]Value) bool {
+func segGroupOrderFree(segs []*segment, plan *segGroupPlan, deltaLive *deltaRows) bool {
 	for _, it := range aggPlanTemplates(plan.agg) {
 		switch it.kind {
 		case aggCount, aggCountStar, aggSum, aggTotal, aggAvg, aggMin, aggMax:
@@ -377,7 +375,7 @@ func segGroupOrderFree(segs []*segment, plan *segGroupPlan, deltaLive map[int64]
 			return false
 		}
 	}
-	n := int64(len(deltaLive))
+	n := int64(deltaLive.len())
 	var bound int64
 	for _, s := range segs {
 		n += int64(s.nRows)
@@ -392,13 +390,16 @@ func segGroupOrderFree(segs []*segment, plan *segGroupPlan, deltaLive map[int64]
 			bound = max(bound, -z.min, z.max)
 		}
 	}
-	for _, vals := range deltaLive {
+	if !deltaLive.each(allColumns, func(_ int64, vals []Value) bool {
 		for _, c := range plan.argCols {
 			if c >= len(vals) || vals[c].Typ != Int || vals[c].I == math.MinInt64 {
 				return false
 			}
 			bound = max(bound, -vals[c].I, vals[c].I)
 		}
+		return true
+	}) {
+		return false
 	}
 	return n == 0 || bound < math.MaxInt64/n
 }
