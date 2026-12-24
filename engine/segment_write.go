@@ -1112,21 +1112,37 @@ func (n *Session) absorbCommit(recs []SegDeltaRecord, segTables []*tableMeta) bo
 	if n.srcBehind || st == nil || src.segs == nil || st.countersOnly {
 		return false
 	}
+	// What can fail is done first: a view moved halfway would hold a segment the
+	// caller's fallback then publishes a second time.
 	var segRecs []SegDeltaRecord
+	var segs []*segment
+	var catalog *deltaCatalog
 	for i := range recs {
 		r := &recs[i]
-		switch {
-		case r.Seg != nil:
-			if err := st.addSegment(r.Table, r.Seg); err != nil {
+		if r.Seg != nil {
+			sg, err := openSegment(alignedSegment(r.Seg))
+			if err != nil {
 				return false
 			}
-			segRecs = append(segRecs, *r)
-		case r.Catalog != nil:
+			segRecs, segs = append(segRecs, *r), append(segs, sg)
+		} else if r.Catalog != nil {
 			dc, err := decodeDeltaCatalog(r.Catalog)
 			if err != nil {
 				return false
 			}
-			st.catalog = dc
+			catalog = dc
+		}
+	}
+	if catalog != nil {
+		st.catalog = catalog
+	}
+	for i, r := range segRecs {
+		st.noteSegment(r.Table, segs[i])
+	}
+	for i := range recs {
+		r := &recs[i]
+		switch {
+		case r.Seg != nil, r.Catalog != nil:
 		case r.Kill:
 			st.kill(r.Table, r.Rowid)
 		default:

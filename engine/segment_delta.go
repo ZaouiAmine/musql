@@ -1735,18 +1735,27 @@ func segmentLockBusy(err error, kind string) error {
 // memory (a batch replayed from a heap copy, not the mapped file) are copied to
 // memory that is.
 func (st *segDeltaState) addSegment(table int, raw []byte) error {
-	if uintptr(unsafe.Pointer(unsafe.SliceData(raw)))%8 != 0 {
-		raw = alignedCopy(raw)
-	}
-	sg, err := openSegment(raw)
+	sg, err := openSegment(alignedSegment(raw))
 	if err != nil {
 		return fmt.Errorf("engine: segment delta: segment record: %w", err)
 	}
+	st.noteSegment(table, sg)
+	return nil
+}
+
+func (st *segDeltaState) noteSegment(table int, sg *segment) {
 	if st.segs == nil {
 		st.segs = map[int][]*segment{}
 	}
 	st.segs[table] = append(st.segs[table], sg)
-	return nil
+}
+
+// alignedSegment is raw, or a copy of it where it is not 8-aligned.
+func alignedSegment(raw []byte) []byte {
+	if uintptr(unsafe.Pointer(unsafe.SliceData(raw)))%8 != 0 {
+		return alignedCopy(raw)
+	}
+	return raw
 }
 
 // alignedCopy is b in 8-aligned memory of its own.
