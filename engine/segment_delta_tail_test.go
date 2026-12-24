@@ -145,7 +145,7 @@ func TestCarriedAppendPointRejectsAnotherWritersBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := replaySegDelta(data, baseCtr, basePages, nil)
+	st, err := replaySegDelta(data, baseCtr, basePages, func(int, int64) ([]Value, bool) { return nil, false })
 	if err != nil {
 		t.Fatal(err)
 	}

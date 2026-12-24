@@ -23,6 +23,9 @@ type deltaRows struct {
 	// from it stays good. A reference into it has deltaOwn set, then the
 	// chunk's index and the offset in it.
 	own [][]byte
+	// sorted is every row in rowid order, kept until the next put or kill
+	// (rowsFor): a transaction's statements each walk the same log.
+	sorted []segOverlayRow
 }
 
 const (
@@ -163,13 +166,13 @@ func (d *deltaRows) ownRecord(n int) ([]byte, uint64) {
 func (d *deltaRows) putVals(rid int64, vals []Value) {
 	b, ref := d.ownRecord(recordSize(vals))
 	appendRecord(b, vals)
-	d.at[rid] = ref
+	d.set(rid, ref)
 }
 
 func (d *deltaRows) putRecord(rid int64, rec []byte) {
 	b, ref := d.ownRecord(len(rec))
 	_ = append(b, rec...)
-	d.at[rid] = ref
+	d.set(rid, ref)
 }
 
 // checkRecord reports whether rec decodes, allocating nothing: buf is reused.
@@ -179,4 +182,9 @@ func checkRecord(rec []byte, buf *[]Value) error {
 		*buf = vals
 	}
 	return err
+}
+
+func (d *deltaRows) set(rid int64, ref uint64) {
+	d.at[rid] = ref
+	d.sorted = nil
 }

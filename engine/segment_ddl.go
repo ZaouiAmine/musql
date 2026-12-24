@@ -356,6 +356,7 @@ func (n *Session) rebase(open func(string) (*ReadOnlyPager, error), keepIndexes 
 		n.appendAt = SegDeltaAppendState{offset: st.bytes, cksum: st.cksum, version: st.version, known: true}
 	}
 	n.noteCommittedColumnsStale()
+	n.srcBehind = false
 }
 
 // segmentFileContents is this session's whole database as a segment file's

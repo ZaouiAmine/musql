@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -8,7 +9,7 @@ import (
 	"math"
 	"os"
 	"runtime"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 	"unsafe"
@@ -334,12 +335,16 @@ func (st *segDeltaState) rowsFor(table int) []segOverlayRow {
 	if m.len() == 0 {
 		return nil
 	}
-	out := make([]segOverlayRow, 0, m.len())
-	for rowid, ref := range m.at {
-		out = append(out, segOverlayRow{rowid: rowid, ref: ref})
+	st.posMu.Lock()
+	defer st.posMu.Unlock()
+	if m.sorted == nil {
+		m.sorted = make([]segOverlayRow, 0, m.len())
+		for rowid, ref := range m.at {
+			m.sorted = append(m.sorted, segOverlayRow{rowid: rowid, ref: ref})
+		}
+		slices.SortFunc(m.sorted, func(a, b segOverlayRow) int { return cmp.Compare(a.rowid, b.rowid) })
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].rowid < out[j].rowid })
-	return out
+	return m.sorted
 }
 
 // maxLive is the largest rowid table has live in the delta, kept between calls
@@ -1236,7 +1241,7 @@ func (st *segDeltaState) applyBatchAt(body []byte, at int64) error {
 			switch {
 			case st.countersOnly:
 			case at >= 0:
-				st.rows(table).at[rowid] = uint64(at + int64(off) - 4)
+				st.rows(table).set(rowid, uint64(at+int64(off)-4))
 				st.notePut(table, rowid)
 			default:
 				st.rows(table).putRecord(rowid, rec)
@@ -1383,6 +1388,7 @@ func (st *segDeltaState) notePut(table int, rowid int64) {
 func (st *segDeltaState) kill(table int, rowid int64) {
 	if d := st.live[table]; d != nil {
 		delete(d.at, rowid)
+		d.sorted = nil
 	}
 	if t, ok := st.top[table]; ok && t == rowid {
 		delete(st.top, table)
