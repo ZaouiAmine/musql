@@ -439,6 +439,14 @@ func pubRecover(segPath string, lf *os.File, extend bool, wait time.Duration, sh
 	if version < segPubVersion {
 		return nil
 	}
+	// First, whatever the record says: after a power loss it may be any older one.
+	if done, err := finishSwap(segPath, baseCtr, basePages); err != nil {
+		return err
+	} else if done {
+		if _, baseCtr, basePages, err = segHead(segPath); err != nil {
+			return err
+		}
+	}
 	cur, curOK := readPub(lf)
 	valid := curOK && cur.end >= 0 && cur.baseCtr == baseCtr && cur.basePages == basePages
 	dpath := segDeltaPath(segPath)
@@ -777,12 +785,22 @@ func zeroPastPublished(segPath string, r pubRecord) error {
 // the old file and so is never replayed with the new one (cut). A recovery
 // would refuse the pair instead, as it refuses one a crash left.
 func pubReplaceAlone(segPath string, lf *os.File, install func() error) error {
+	return pubReplaceWith(segPath, lf, nil, install)
+}
+
+// pubReplaceWith is pubReplaceAlone for an install that leaves a delta beside
+// the new file: rec, but for its generation, is what it leaves published.
+func pubReplaceWith(segPath string, lf *os.File, rec *pubRecord, install func() error) error {
 	gen, err := pubReplaceBegin(segPath, lf)
 	if err != nil {
 		return err
 	}
 	if err := install(); err != nil {
 		return err
+	}
+	if rec != nil {
+		rec.gen = gen
+		return pubStore(lf, *rec, BusyTimeout)
 	}
 	_, ctr, pages, err := segHead(segPath)
 	if err != nil {

@@ -23,7 +23,7 @@ import (
 //
 //   - before the rename: the old segments plus the whole delta, which is the
 //     state that was already being read. The temp file is garbage and is
-//     overwritten by the next attempt.
+//     removed by the next attempt (removeLeftovers).
 //   - after the rename, before the delta is gone: the NEW segments plus a delta
 //     whose header names the OLD file's identity, so replaySegDelta rejects the
 //     pairing (errDeltaNotForThisFile) rather than applying the log twice, and
@@ -105,46 +105,12 @@ func compactSegmentFile(segPath string, tail bool, lf *os.File, replace func(ins
 		}
 	}
 
-	w, werr := newSegFileWriter(filepath.Dir(segPath))
+	removeLeftoversHeld(segPath, lf)
+	tmpPath, werr := writeCompacted(segPath, f, st, nil)
 	if werr != nil {
-		f.Close()
 		return false, werr
 	}
-	defer w.discard()
-	tables, berr := mergeSegmentsWithDelta(f, st, w)
-	// The CATALOG rides through unchanged. Compaction rewrites the ROWS; it has no
-	// business touching the schema, and calling the catalog-less WriteSegmentFile
-	// here silently dropped every index, view, trigger and AUTOINCREMENT counter
-	// from the file it produced -- caught by TestExportImportIsLossless, which
-	// compacts on the way out. The log's last catalog record is the catalog by
-	// now (applyDeltaCatalog), and is folded in with the rows.
-	cat := f.Catalog()
-	if berr != nil {
-		f.Close()
-		return false, berr
-	}
-
-	tmp, terr := os.CreateTemp(filepath.Dir(segPath), filepath.Base(segPath)+".compact-*")
-	if terr != nil {
-		f.Close()
-		return false, terr
-	}
-	tmpPath := tmp.Name()
-	tmp.Close()
 	defer os.Remove(tmpPath) // a no-op once the rename below has taken it
-
-	// The compacted file records the state the PAIR was at, which is what makes
-	// it a drop-in replacement: a reader that accepted segments+delta accepts
-	// this file alone. The old file stays mapped until here: carried segments
-	// were written to the scratch straight out of it.
-	werr = w.finish(tmpPath, tables, cat, st.endCtr, st.endPages)
-	f.Close()
-	if werr != nil {
-		return false, werr
-	}
-	if serr := syncSegFile(tmpPath); serr != nil {
-		return false, serr
-	}
 	// Only the rename is the swap. The new file holds exactly the published
 	// state, so it is published at once, before the directory's sync: a reader
 	// can see nothing the old pair did not hold, and a crash before the sync
@@ -170,6 +136,57 @@ func compactSegmentFile(segPath string, tail bool, lf *os.File, replace func(ins
 		}
 	}
 	return true, nil
+}
+
+// writeCompacted writes the file f and its log st fold into beside segPath,
+// synced, and names it. It closes f. stop, when not nil, ends it early.
+func writeCompacted(segPath string, f *SegmentFile, st *segDeltaState, stop *atomic.Bool) (tmpPath string, err error) {
+	w, werr := newSegFileWriterFor(segPath)
+	if werr != nil {
+		f.Close()
+		return "", werr
+	}
+	w.stop = stop
+	defer w.discard()
+	tables, berr := mergeSegmentsWithDelta(f, st, w)
+	// The CATALOG rides through unchanged. Compaction rewrites the ROWS; it has no
+	// business touching the schema, and calling the catalog-less WriteSegmentFile
+	// here silently dropped every index, view, trigger and AUTOINCREMENT counter
+	// from the file it produced -- caught by TestExportImportIsLossless, which
+	// compacts on the way out. The log's last catalog record is the catalog by
+	// now (applyDeltaCatalog), and is folded in with the rows.
+	cat := f.Catalog()
+	if berr != nil {
+		f.Close()
+		return "", berr
+	}
+
+	tmp, terr := os.CreateTemp(filepath.Dir(segPath), filepath.Base(segPath)+".compact-*")
+	if terr != nil {
+		f.Close()
+		return "", terr
+	}
+	tmpPath = tmp.Name()
+	tmp.Close()
+	defer func() {
+		if err != nil {
+			os.Remove(tmpPath)
+		}
+	}()
+
+	// The compacted file records the state the PAIR was at, which is what makes
+	// it a drop-in replacement: a reader that accepted segments+delta accepts
+	// this file alone. The old file stays mapped until here: carried segments
+	// were written to the scratch straight out of it.
+	werr = w.finish(tmpPath, tables, cat, st.endCtr, st.endPages)
+	f.Close()
+	if werr != nil {
+		return "", werr
+	}
+	if serr := syncSegFile(tmpPath); serr != nil {
+		return "", serr
+	}
+	return tmpPath, nil
 }
 
 // segsCarried counts segments compaction carried over as their bytes. A test

@@ -252,6 +252,7 @@ func openWrite(segPath string, wait time.Duration, prev *Session, before func([]
 			return nil, false, err
 		}
 		live = lf
+		joinMerges(segPath)
 	}
 	fail := func(err error) (*Session, bool, error) {
 		if caught {
@@ -259,6 +260,7 @@ func openWrite(segPath string, wait time.Duration, prev *Session, before func([]
 		}
 		if ownLive {
 			live.Close()
+			leaveMerges(segPath)
 		}
 		return nil, false, err
 	}
@@ -978,7 +980,7 @@ func (n *Session) commitMainLocked() (bool, error) {
 	// measure them was 10% of a 10M-row load. Same order as below: a stale image
 	// is refused before anything is written.
 	if !compactionOffForTest && lockedStamp[0].there && n.maxSize == 0 &&
-		int64(changes.len())*segDeltaMinRecord+segDeltaBatchBytes(segRecs) > compactionThreshold(lockedStamp[0].size)-n.deltaLogicalSize(lockedStamp[1]) {
+		int64(changes.len())*segDeltaMinRecord+segDeltaBatchBytes(segRecs) > compactionThreshold(lockedStamp[0].size)-n.logBeforeLoad(lockedStamp) {
 		if n.loadedCtr != n.endCtr || n.loadedPages != n.endPages {
 			return false, fmt.Errorf("%w: another connection committed while this transaction was open", ErrBusy)
 		}
@@ -1040,7 +1042,7 @@ func (n *Session) commitMainLocked() (bool, error) {
 	// own compaction check (compactIfWorthIt) rewrites at, appending it first
 	// only writes the rows twice -- once into the delta, once more into the
 	// file the compaction then builds. Rewrite now, once.
-	if !compactionOffForTest && compactionDueAfter(lockedStamp[0], n.deltaLogicalSize(lockedStamp[1]), recs) {
+	if !compactionOffForTest && compactionDueAfter(lockedStamp[0], n.logBeforeLoad(lockedStamp), recs) {
 		if err := n.rewriteFileKeeping(true); err != nil {
 			return false, err
 		}
@@ -1183,7 +1185,7 @@ func (n *Session) drainSmallLoads(stamp [2]fileStamp) {
 	if compactionOffForTest || !stamp[0].there {
 		return
 	}
-	room := compactionThreshold(stamp[0].size) - n.deltaLogicalSize(stamp[1]) - int64(db.changeLog.len())*segDeltaMinRecord
+	room := compactionThreshold(stamp[0].size) - n.logBeforeLoad(stamp) - int64(db.changeLog.len())*segDeltaMinRecord
 	// Logging a row costs far more per byte than the rewrite's copy (a million
 	// rows on a 1 GiB file: 4.4 s drained, 3.1 s rewritten), so only a load
 	// small beside the file drains.
@@ -2160,6 +2162,18 @@ func (n *Session) deltaLogicalSize(d fileStamp) int64 {
 	return d.size
 }
 
+// logBeforeLoad is how much of the log a commit counts with its own batch when
+// it decides whether to rewrite the file at once: all of it, or, where the
+// compaction is built ahead and no commit waits for it, none, so that only a
+// batch past the threshold by itself is a load.
+func (n *Session) logBeforeLoad(pair [2]fileStamp) int64 {
+	log := n.deltaLogicalSize(pair[1])
+	if n.buildsAhead(pair[0].size + log) {
+		return 0
+	}
+	return log
+}
+
 func (n *Session) compactIfWorthIt() {
 	if compactionOffForTest {
 		return
@@ -2173,8 +2187,18 @@ func (n *Session) compactIfWorthIt() {
 		return
 	}
 	threshold := compactionThreshold(st.size)
-	did, cerr := n.compactIfLargerThanAt(pair, threshold)
-	if !did || cerr != nil {
+	end, did, handled := n.compactAhead(st.size, n.deltaLogicalSize(pair[1]), threshold)
+	if did {
+		n.noteCommittedColumnsStale()
+	}
+	if !handled {
+		end = segDeltaHdrSize // a written-ahead tail, or no delta at all
+		var cerr error
+		if did, cerr = n.compactIfLargerThanAt(pair, threshold); cerr != nil {
+			return
+		}
+	}
+	if !did {
 		return
 	}
 	n.changeable = true // this build wrote the file, in its own version
@@ -2187,7 +2211,7 @@ func (n *Session) compactIfWorthIt() {
 		return
 	}
 	n.loadedCtr, n.loadedPages = n.endCtr, n.endPages
-	n.deltaEnd = segDeltaHdrSize // a written-ahead tail, or no delta at all
+	n.deltaEnd = end
 	// ...and this session must not treat its OWN compaction as another
 	// connection's commit: RefreshIfStale compares the file's stat pair, which a
 	// compaction moves, and reopening would throw away a view that is still
@@ -2961,6 +2985,11 @@ func (n *Session) installPin(wait time.Duration, readers bool) func(install func
 // alone (pubReplaceAlone), and takes that publication as the session's view.
 // wait and readers are installPin's.
 func (n *Session) replaceFiles(wait time.Duration, readers bool, install func() error) error {
+	return n.replacePair(wait, readers, nil, install)
+}
+
+// replacePair is replaceFiles for an install that leaves a delta (pubReplaceWith).
+func (n *Session) replacePair(wait time.Duration, readers bool, rec *pubRecord, install func() error) error {
 	return n.installPin(wait, readers)(func() error {
 		lf := n.commitF
 		if lf == nil {
@@ -2971,7 +3000,7 @@ func (n *Session) replaceFiles(wait time.Duration, readers bool, install func() 
 			defer f.Close()
 			lf = f
 		}
-		if err := pubReplaceAlone(n.segPath, lf, install); err != nil {
+		if err := pubReplaceWith(n.segPath, lf, rec, install); err != nil {
 			return err
 		}
 		v, _, _, err := segHead(n.segPath)
@@ -3018,6 +3047,7 @@ func (n *Session) releaseLive() {
 	if n.live != nil {
 		n.live.Close()
 		n.live = nil
+		leaveMerges(n.segPath)
 	}
 }
 

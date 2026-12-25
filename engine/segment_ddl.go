@@ -135,7 +135,8 @@ func (n *Session) rewriteFileKeeping(keepIndexes bool) error {
 	// Write beside the target and rename, so an interruption leaves the previous
 	// file intact rather than a half-written directory.
 	dir := filepath.Dir(n.segPath)
-	w, werr := newSegFileWriter(dir)
+	removeLeftoversHeld(n.segPath, n.commitF)
+	w, werr := newSegFileWriterFor(n.segPath)
 	if werr != nil {
 		return werr
 	}
