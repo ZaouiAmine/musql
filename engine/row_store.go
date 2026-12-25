@@ -91,8 +91,9 @@ type rowStore struct {
 	// prefersEqIndex builds it.
 	snapWork int
 
-	// uqIdx is each UNIQUE index's conflict-probe index, built on the first probe
-	// and maintained by the same three mutators. See row_store_uniqindex.go.
+	// uqIdx is each UNIQUE index's conflict-probe index, by the index's origin,
+	// built on the first probe and maintained by the same three mutators. See
+	// row_store_uniqindex.go.
 	uqIdx map[*indexMeta]*rsUniqIndex
 
 	// undo is the transaction's undo log for this store, recorded while logging

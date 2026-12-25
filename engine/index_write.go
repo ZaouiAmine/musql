@@ -29,6 +29,10 @@ import (
 // (CreateIndex) or loaded from the catalog (schema_load_objects.go) -- in order
 // to enforce UNIQUE and answer seeks.
 type indexMeta struct {
+	// of is the index this one is a snapshot's copy of (cloneIndexMeta), nil for
+	// one that is not a copy.
+	of *indexMeta
+
 	// schemaSeq is this object's CREATION rank within its database: the order
 	// its sqlite_schema row must appear in, which C SQLite gives by simply
 	// appending each new object's row to the catalog b-tree. The catalog this
