@@ -26,6 +26,14 @@ type deltaRows struct {
 	// sorted is every row in rowid order, kept until the next put or kill
 	// (rowsFor): a transaction's statements each walk the same log.
 	sorted []segOverlayRow
+	// writes counts the puts and kills, and changed is their rowids, in order,
+	// since the first index over these rows was built (deltaEqEntry,
+	// deltaPKRun). rewrote is where in changed the last one of a row that was
+	// here already ends.
+	writes  int
+	indexed bool
+	changed []int64
+	rewrote int
 }
 
 const (
@@ -185,6 +193,22 @@ func checkRecord(rec []byte, buf *[]Value) error {
 }
 
 func (d *deltaRows) set(rid int64, ref uint64) {
+	d.noteChange(rid)
 	d.at[rid] = ref
+}
+
+func (d *deltaRows) kill(rid int64) {
+	d.noteChange(rid)
+	delete(d.at, rid)
+}
+
+func (d *deltaRows) noteChange(rid int64) {
 	d.sorted = nil
+	d.writes++
+	if d.indexed {
+		d.changed = append(d.changed, rid)
+		if d.has(rid) {
+			d.rewrote = len(d.changed)
+		}
+	}
 }
