@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/samyfodil/musql/internal/mmapfile"
 )
 
 // TestCheckedRecordAlwaysDecodes: a record checkRecord passes decodes under
@@ -230,7 +232,11 @@ func TestSessionHoldsTheLogOnceAndEncoded(t *testing.T) {
 	if got := render(t, r, `SELECT count(*), sum(a), sum(b), max(s) FROM t`); got != want {
 		t.Fatalf("reopened: %s, want %s", got, want)
 	}
-	if got := heapNow() - before; got > 2*log {
+	limit := 2 * log
+	if !mmapfile.CanMapAt { // the log is read, not mapped: its own bytes are held too
+		limit += log
+	}
+	if got := heapNow() - before; got > limit {
 		t.Errorf("replaying a log of %d bytes left %d bytes held", log, got)
 	}
 	t.Logf("log %d bytes", log)
