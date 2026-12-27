@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/samyfodil/musql/internal/mmapfile"
 )
 
 // uniqSeekSchema holds a UNIQUE key of every kind: a rowid table's, a WITHOUT
@@ -280,11 +282,15 @@ func TestCatchUpKeepsColumnIndexes(t *testing.T) {
 		if now == was {
 			t.Fatal("the catch-up kept the segment: the test shows nothing")
 		}
-		if now.diskIdx[0] == nil || now.diskIdx[1] == nil || now.partIdx[2] == nil {
-			t.Fatalf("catch-up %d left the column indexes behind: %d and %d are open", i, len(now.diskIdx), len(now.partIdx))
-		}
-		if now.diskIdx[1].codec != segIdxCodecBytesPerm {
-			t.Fatal("the TEXT column's index holds its own values: the test shows little")
+		// Where files are read, not mapped, each session has its own copy of the
+		// bytes and nothing is kept: only the answers below count.
+		if mmapfile.CanMapAt {
+			if now.diskIdx[0] == nil || now.diskIdx[1] == nil || now.partIdx[2] == nil {
+				t.Fatalf("catch-up %d left the column indexes behind: %d and %d are open", i, len(now.diskIdx), len(now.partIdx))
+			}
+			if now.diskIdx[1].codec != segIdxCodecBytesPerm {
+				t.Fatal("the TEXT column's index holds its own values: the test shows little")
+			}
 		}
 		was.cols, was.heap = nil, nil // no kept index reads the old one
 		for _, q := range []string{`INSERT INTO t VALUES(77, 'x', 'x')`, `INSERT INTO t VALUES(-1, 'k77', 'x')`, `INSERT INTO t VALUES(-1, 'x', 'n77')`} {
