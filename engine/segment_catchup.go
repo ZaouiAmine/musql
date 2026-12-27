@@ -469,7 +469,7 @@ func (n *Session) carryIn(carried []carriedTable) {
 		uq := map[*indexMeta]*rsUniqIndex{}
 		for idx, ix := range c.uq {
 			if fi := n.DB.uniqueIndexLike(idx, ft); fi != nil {
-				uq[fi] = ix
+				uq[fi.origin()] = ix
 			}
 		}
 		if len(uq) == 0 && len(c.eq) == 0 {

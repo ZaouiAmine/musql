@@ -36,7 +36,7 @@ func (s *rowStore) uniqConflictCandidates(tbl *tableMeta, idx *indexMeta, cand [
 	if !ok {
 		return nil, false
 	}
-	ix := s.uqIdx[idx]
+	ix := s.uqIdx[idx.origin()]
 	if ix == nil || ix.ipk != tbl.ipkIndex || !slices.Equal(ix.cols, idx.colIdx) || !slices.Equal(ix.colls, colls) {
 		ix = s.buildUniqIndex(tbl, idx, colls)
 	}
@@ -85,7 +85,7 @@ func (s *rowStore) buildUniqIndex(tbl *tableMeta, idx *indexMeta, colls []uint8)
 	if s.uqIdx == nil {
 		s.uqIdx = map[*indexMeta]*rsUniqIndex{}
 	}
-	s.uqIdx[idx] = ix
+	s.uqIdx[idx.origin()] = ix
 	return ix
 }
 

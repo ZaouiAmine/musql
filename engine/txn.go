@@ -184,9 +184,19 @@ func cloneTableMetaRows(t *tableMeta, shareRows bool) *tableMeta {
 // plain value fields (name/table/unique/sql).
 func cloneIndexMeta(ix *indexMeta) *indexMeta {
 	cp := *ix
+	cp.of = ix.origin()
 	cp.cols = append([]string(nil), ix.cols...)
 	cp.colIdx = append([]int(nil), ix.colIdx...)
 	return &cp
+}
+
+// origin is the index ix was first cloned from, or ix: the same one before and
+// after a ROLLBACK puts a snapshot's copy in its place.
+func (ix *indexMeta) origin() *indexMeta {
+	if ix.of != nil {
+		return ix.of
+	}
+	return ix
 }
 
 // cloneViewMeta deep-copies v's own colNames slice; viewMeta's selectStmt is
