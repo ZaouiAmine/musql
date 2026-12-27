@@ -90,3 +90,31 @@ func TestForeignKeyCheckReportsTheMismatchTheOracleMeets(t *testing.T) {
 		t.Error("C met the same one of the two each time: these names prove no order")
 	}
 }
+
+// TestForeignKeyCheckVisitsRowsInOracleOrder: a table's rows come in the
+// table's order, by rowid or by PRIMARY KEY, whatever index would cover them.
+func TestForeignKeyCheckVisitsRowsInOracleOrder(t *testing.T) {
+	for _, tail := range []string{"INTEGER PRIMARY KEY, a, b, UNIQUE(b, a)%s)", "TEXT, a, b, PRIMARY KEY(a, id DESC), UNIQUE(b, a, id)%s)",
+		"TEXT PRIMARY KEY, a, b, UNIQUE(b, a)%s) WITHOUT ROWID", "TEXT COLLATE NOCASE PRIMARY KEY, a, b, UNIQUE(b, a)%s) WITHOUT ROWID",
+		"TEXT, a, b, PRIMARY KEY(a, id COLLATE NOCASE DESC), UNIQUE(b, a, id)%s) WITHOUT ROWID"} {
+		table := "c(id " + fmt.Sprintf(tail, ", FOREIGN KEY(a) REFERENCES nowhere, FOREIGN KEY(b) REFERENCES nowhere")
+		stmts := []string{"ATTACH ':memory:' AS aux", "CREATE TABLE " + table, "CREATE TABLE temp." + table, "CREATE TABLE aux." + table}
+		for i := range 20 {
+			id := fmt.Sprint(i * 7 % 20)
+			if strings.HasPrefix(tail, "TEXT") {
+				id = fmt.Sprintf("'%c%d'", "aB"[i%2], i*7%20)
+			}
+			// A NULL violates nothing, so that the rows can be told apart.
+			b := fmt.Sprint(i * 13 % 23)
+			if i%3 == 0 {
+				b = "NULL"
+			}
+			for _, in := range []string{"main", "temp", "aux"} {
+				stmts = append(stmts, fmt.Sprintf("INSERT INTO %s.c VALUES(%s, %d, %s)", in, id, i%4, b))
+			}
+		}
+		check := []string{"SELECT * FROM pragma_foreign_key_check('c')", "SELECT * FROM pragma_foreign_key_check", "SELECT * FROM pragma_foreign_key_check('c', 'main')",
+			"SELECT * FROM pragma_foreign_key_check('c', 'temp')", "SELECT * FROM pragma_foreign_key_check('c', 'aux')"}
+		cfaDiffer(t, tail, append(append(append(stmts, check...), "VACUUM aux"), check...))
+	}
+}
