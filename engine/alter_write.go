@@ -3620,9 +3620,10 @@ func addColumnCheckTable(tbl *tableMeta, col columnInfo, checks []checkConstrain
 	return &tmp
 }
 
-// refreshExprIndex re-derives an expression/partial index's key list and WHERE
-// from its rewritten SQL, as refreshTableChecks does for CHECKs: a WHERE
-// qualifier ("t3.b>1") names the new table after RENAME TO. Same derivation as
+// refreshExprIndex re-derives an expression/partial index's key list, WHERE and
+// vector column from its SQL, as refreshTableChecks does for CHECKs: a WHERE
+// qualifier ("t3.b>1") names the new table after RENAME TO, and the columns
+// after a dropped one move down one. Same derivation as
 // OpenWrite's (demoteDoubleQuotedIndexColumns + buildExprIndexMeta). A plain
 // column index is left alone.
 func refreshExprIndex(ix *indexMeta, tbl *tableMeta) error {
@@ -3638,7 +3639,7 @@ func refreshExprIndex(ix *indexMeta, tbl *tableMeta) error {
 	if err != nil {
 		return fmt.Errorf("internal error: re-validating index %s after ALTER TABLE: %w", ix.name, err)
 	}
-	ix.keys, ix.where = im.keys, im.where
+	ix.keys, ix.where, ix.vec = im.keys, im.where, im.vec
 	return nil
 }
 
@@ -4511,7 +4512,7 @@ func (db *DB) dropColumn(tbl *tableMeta, colName string) error {
 		}
 	}
 	for _, ix := range db.indexes {
-		if !equalFoldName(ix.table, tbl.name) || ix.sql == "" {
+		if !indexBelongsTo(ix, tbl) || ix.sql == "" {
 			continue // automatic indexes are already covered by the specs loop above
 		}
 		if containsFold(ix.cols, dropName) {
@@ -4646,13 +4647,16 @@ func (db *DB) dropColumn(tbl *tableMeta, colName string) error {
 		return verr
 	}
 	for _, ix := range db.indexes {
-		if !equalFoldName(ix.table, tbl.name) {
+		if !indexBelongsTo(ix, tbl) { // a TEMP table may have the same name
 			continue
 		}
 		for k, ci := range ix.colIdx {
 			if ci > dropIdx {
 				ix.colIdx[k] = ci - 1
 			}
+		}
+		if err := refreshExprIndex(ix, tbl); err != nil {
+			return fmt.Errorf("engine: ALTER TABLE DROP COLUMN: %w", err)
 		}
 	}
 	for _, r := range kept {
