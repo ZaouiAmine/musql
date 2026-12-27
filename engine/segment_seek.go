@@ -594,8 +594,8 @@ func (p *ReadOnlyPager) seekIndexKeyRowids(rootPage uint32, k idxSeekKey) ([]int
 
 // SeekIndexRowidsByKeys is SeekIndexRowidsSegments over equalities on one
 // table. Each key's candidates are a superset of the answer, so the key with
-// the fewest matching rows is asked first, and one the segments cannot answer
-// gives way to the next. A key matching half the table or more is dropped:
+// the fewest matching rows, those of the log counted too (logReads), is asked
+// first, and one the segments cannot answer gives way to the next. A key matching half the table or more is dropped:
 // fetching its rows costs more than the scan (25,000 matching rows: 14.2 ms
 // seeked, 10.4 ms scanned).
 func (p *ReadOnlyPager) SeekIndexRowidsByKeys(rootPage uint32, keys []idxSeekKey) ([]int64, bool) {
@@ -621,7 +621,7 @@ func (p *ReadOnlyPager) SeekIndexRowidsByKeys(rootPage uint32, keys []idxSeekKey
 			if total >= seekMinRows && 2*n >= total {
 				continue
 			}
-			est[i] = n
+			est[i] = n + p.segs.logReads(rootPage, k)
 		}
 		order = append(order, i)
 	}
@@ -644,9 +644,9 @@ const seekMinRows = 256
 var segMultiKeySeeksServed atomic.Int64
 
 // seekIndexEstimate is how many segment rows hold probe in col, counted in
-// each segment's index, and how many rows the segments hold; the log and the
-// session's writes, which every key shares, are left out. false when a segment
-// has no index for the probe.
+// each segment's index, and how many rows the segments hold; the log
+// (logReads) and the session's writes are left out. false when a segment has
+// no index for the probe.
 func (src *segSource) seekIndexEstimate(rootPage uint32, col int, probe Value) (n, total int, ok bool) {
 	rows, live, err := src.liveRows(rootPage)
 	if err != nil {
@@ -885,6 +885,73 @@ func (st *segDeltaState) eqWalk(ti, col int) int {
 		return 0
 	}
 	return live.len()
+}
+
+// logReads is how many rows a seek of k reads from the log, for the choice of
+// the key to seek by. The segments alone do not tell: a value only the log
+// holds counts 0 there, and its key was asked before one of a single row,
+// 20,000 rows read for each seek. An equality counts 0 until its column has a
+// deltaEqIndex, which its own first seeks build: counting them otherwise would
+// walk the log. A range has no index of the log, and reads all of it.
+func (src *segSource) logReads(rootPage uint32, k idxSeekKey) int {
+	rows, live, err := src.liveRows(rootPage)
+	if err != nil {
+		return 0
+	}
+	if live {
+		return rows.logReads(k)
+	}
+	ti, known := src.tableOf[rootPage]
+	if src.delta == nil || !known {
+		return 0
+	}
+	return src.delta.eqReads(ti, k)
+}
+
+// logReads is segSource.logReads for the log under the store's rows, which a
+// key the store's own index answers (prefersEqIndex) does not read.
+func (s *rowStore) logReads(k idxSeekKey) int {
+	if s.seg == nil || s.seg.rp == nil || s.seg.rp.segs == nil || k.rng == nil && s.prefersEqIndex(k.col) {
+		return 0
+	}
+	return s.seg.rp.segs.logReads(s.seg.root, k)
+}
+
+func (st *segDeltaState) eqReads(ti int, k idxSeekKey) int {
+	live := st.live[ti]
+	if k.rng != nil {
+		return live.len()
+	}
+	st.posMu.Lock()
+	defer st.posMu.Unlock()
+	e := st.eqCache[[2]int{ti, k.col}]
+	if e == nil || e.idx == nil || e.live != live {
+		return 0
+	}
+	if k.set == nil {
+		return e.idx.reads(k.probe)
+	}
+	n := 0
+	for _, v := range k.set {
+		n += e.idx.reads(v)
+	}
+	return n
+}
+
+// reads is how many rows candidates goes through for probe.
+func (x *deltaEqIndex) reads(probe Value) int {
+	n := len(x.short)
+	switch probe.Typ {
+	case Blob:
+		n += len(x.blobs[string(probe.S)])
+	case Int:
+		n += len(x.ints[probe.I]) + len(x.anyFloat) + len(x.anyText)
+	case Float:
+		n += len(x.floats[probe.F]) + len(x.anyInt) + len(x.anyText)
+	case Text:
+		n += len(x.texts[equalFoldKey(string(probe.S))]) + len(x.anyInt) + len(x.anyFloat)
+	}
+	return n
 }
 
 func buildDeltaEqIndex(live *deltaRows, col int) *deltaEqIndex {

@@ -146,6 +146,9 @@ func TestDeltaEqCandidatesMatchWalk(t *testing.T) {
 		if p.Typ == Float && math.IsNaN(p.F) {
 			continue // eqCandidates walks a NaN probe
 		}
+		if n := x.reads(p); n < len(x.candidates(rows, 1, p, nil)) {
+			t.Fatalf("probe %v: %d candidates from %d rows read", p, len(x.candidates(rows, 1, p, nil)), n)
+		}
 		if got := exact(x.candidates(rows, 1, p, nil)); !slices.Equal(got, want) {
 			t.Fatalf("index, probe %v: got %d rows %v, want %d rows %v", p, len(got), got, len(want), want)
 		}
@@ -213,5 +216,64 @@ func TestDeltaEqIndexFollowsWrites(t *testing.T) {
 	}
 	if builds == 0 || builds > 40 {
 		t.Fatalf("%d builds for 6,000 writes", builds)
+	}
+}
+
+// TestSeekOverSeveralColumnsCountsTheLog: of several keys, the one asked is the
+// one with the fewest rows in the segments and in the log. A value the log alone
+// holds counted 0, and every row that has it was fetched on each seek.
+func TestSeekOverSeveralColumnsCountsTheLog(t *testing.T) {
+	compactionOffForTest = true
+	defer func() { compactionOffForTest = false }()
+	path := filepath.Join(t.TempDir(), "d.musq")
+	buildDB(t, path, `CREATE TABLE t(id INTEGER PRIMARY KEY, k TEXT NOT NULL, s INTEGER NOT NULL, n INTEGER NOT NULL, w INTEGER)`,
+		`CREATE INDEX t_ks ON t(k, s)`, `CREATE INDEX t_n ON t(n)`,
+		`WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i < 4000) INSERT INTO t SELECT i, 'old', i, -i, 0 FROM c`)
+	execDB(t, path, `VACUUM`)
+	// Each s is once in the segments and once in the log, so the segments
+	// count more rows for it than for the k and the n that only the log has.
+	execDB(t, path, `WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i < 3000) INSERT INTO t SELECT 10000+i, 'new', i, i, 0 FROM c`)
+	asked := func(name, q string, run func() error) {
+		t.Helper()
+		var n int64
+		for range 10 { // the first ones walk the log, and build its index
+			idxSeekRowsBuilt.Store(0)
+			if err := run(); err != nil {
+				t.Fatalf("%s: %s: %v", name, q, err)
+			}
+			n = idxSeekRowsBuilt.Load()
+		}
+		if n == 0 || n > 4 {
+			t.Errorf("%s: %s fetches %d rows, for one that matches", name, q, n)
+		}
+	}
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	w, err := OpenWrite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Discard()
+	for _, q := range []string{`SELECT id FROM t WHERE k = 'new' AND s = 1005`, `SELECT id FROM t WHERE k IN ('new', 'none') AND s = 1005`,
+		`SELECT id FROM t WHERE k = 'new' AND s = 1005 AND n > 0`,
+		`SELECT id FROM t WHERE s = 1005 AND n > 0`} {
+		for name, ask := range map[string]func(string) ([]string, [][]Value, error){"reader": func(q string) ([]string, [][]Value, error) { return db.QueryArgs(q, nil) },
+			"writer": func(q string) ([]string, [][]Value, error) { return w.Query(q, nil) }} {
+			asked(name, q, func() error {
+				_, rows, err := ask(q)
+				if err == nil && (len(rows) != 1 || rows[0][0].I != 11005) {
+					err = fmt.Errorf("rows %v, want 11005", rows)
+				}
+				return err
+			})
+		}
+	}
+	rows := w.DB.findTableMeta("t").rows
+	k, s := idxSeekKey{col: 1, probe: Value{Typ: Text, S: []byte("new")}}, idxSeekKey{col: 2, probe: Value{Typ: Int, I: 1005}}
+	if a, b := rows.segEqKeyEstimate(k), rows.segEqKeyEstimate(s); a < 3000 || b > 2 {
+		t.Errorf("a write counts %d rows for k and %d for s, want 3000 and 2", a, b)
 	}
 }

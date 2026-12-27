@@ -181,23 +181,24 @@ func (s *rowStore) segEqEstimate(col int, probe Value) int {
 }
 
 // segEqKeyEstimate is segEqEstimate for a key, an IN list's summed over its
-// values.
+// values, with the rows of the log it reads (logReads).
 func (s *rowStore) segEqKeyEstimate(k idxSeekKey) int {
 	if k.rng != nil {
 		return math.MaxInt // no equality answers a range
 	}
-	if k.set == nil {
-		return s.segEqEstimate(k.col, k.probe)
+	probes := k.set
+	if probes == nil {
+		probes = []Value{k.probe}
 	}
 	n := 0
-	for _, v := range k.set {
+	for _, v := range probes {
 		c := s.segEqEstimate(k.col, v)
 		if c == math.MaxInt {
 			return c
 		}
 		n += c
 	}
-	return n
+	return n + s.logReads(k)
 }
 
 // eqIndexFor builds col's index on first use and caches it.
