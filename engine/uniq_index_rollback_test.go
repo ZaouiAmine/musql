@@ -58,7 +58,9 @@ func TestRollbackKeepsConflictIndex(t *testing.T) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
+	// The first INSERT may seek its key instead (segUniqCandidates), the second is past what seeks may cost here.
 	exec(`INSERT INTO t VALUES(1000, 1)`)
+	exec(`INSERT INTO t VALUES(1001, 1)`)
 	var built *rsUniqIndex
 	for _, ix := range n.tableNamed("t").rows.uqIdx {
 		built = ix
