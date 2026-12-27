@@ -2622,6 +2622,9 @@ func (n *Session) reopen(afterFailedCommit bool) error {
 
 	n.DB.releaseCommittedColumns()
 	old := n.src
+	if old != nil {
+		fresh.src.segs.keepColumnIndexes(old.segs)
+	}
 	n.DB, n.src = fresh.DB, fresh.src
 	n.DB.session, n.srcBehind = n, false
 	n.baseCtr, n.basePages = fresh.baseCtr, fresh.basePages

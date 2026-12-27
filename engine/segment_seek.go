@@ -875,6 +875,18 @@ func exactOf(live *deltaRows, col int, probe Value, out []int64, had int) []int6
 	return keptOf(live, col, probe, out[:had], found)
 }
 
+// eqWalk is how many rows eqCandidates tests one by one for (ti, col): none
+// once eqIndexOf keeps an index of them.
+func (st *segDeltaState) eqWalk(ti, col int) int {
+	st.posMu.Lock()
+	defer st.posMu.Unlock()
+	live := st.live[ti]
+	if e := st.eqCache[[2]int{ti, col}]; e != nil && e.idx != nil && e.live == live {
+		return 0
+	}
+	return live.len()
+}
+
 func buildDeltaEqIndex(live *deltaRows, col int) *deltaEqIndex {
 	x := &deltaEqIndex{ints: map[int64][]int64{}, floats: map[float64][]int64{},
 		texts: map[string][]int64{}, blobs: map[string][]int64{}}
