@@ -95,6 +95,8 @@ type rowStore struct {
 	// built on the first probe and maintained by the same three mutators. See
 	// row_store_uniqindex.go.
 	uqIdx map[*indexMeta]*rsUniqIndex
+	// uqWork is what segUniqCandidates' seeks have cost so far, in rows.
+	uqWork int
 
 	// undo is the transaction's undo log for this store, recorded while logging
 	// is on: what each put, drop and clear replaced, in order. A BEGIN or

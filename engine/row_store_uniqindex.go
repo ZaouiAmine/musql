@@ -38,6 +38,9 @@ func (s *rowStore) uniqConflictCandidates(tbl *tableMeta, idx *indexMeta, cand [
 	}
 	ix := s.uqIdx[idx.origin()]
 	if ix == nil || ix.ipk != tbl.ipkIndex || !slices.Equal(ix.cols, idx.colIdx) || !slices.Equal(ix.colls, colls) {
+		if rowids, ok := s.segUniqCandidates(tbl, idx, colls, cand); ok {
+			return rowids, true
+		}
 		ix = s.buildUniqIndex(tbl, idx, colls)
 	}
 	key, keyed := ix.keyOf(cand)
@@ -52,6 +55,42 @@ func (s *rowStore) uniqConflictCandidates(tbl *tableMeta, idx *indexMeta, cand [
 	out = append(out, hits...)
 	return append(out, ix.loose...), true
 }
+
+// segUniqCandidates is uniqConflictCandidates from the segments' own column
+// index, by the key column the fewest committed rows match. Building the
+// conflict index reads the whole table, which a transaction writing one row
+// paid in full. false once these seeks have cost a quarter of that, so a bulk
+// write builds it having lost little, or where no key column can be asked.
+func (s *rowStore) segUniqCandidates(tbl *tableMeta, idx *indexMeta, colls []uint8, cand []Value) ([]uint64, bool) {
+	if s.seg == nil || s.seg.rp == nil || s.seg.rp.segs == nil {
+		return nil, false
+	}
+	at, least := -1, math.MaxInt
+	for i, c := range idx.colIdx {
+		if c == tbl.ipkIndex || cand[i].Typ == Text && colls[i] != uqBinary {
+			continue // stored NULL; or bytes, which only BINARY compares
+		}
+		if n := s.segEqEstimate(c, cand[i]); n < least {
+			at, least = i, n
+		}
+	}
+	if at < 0 {
+		return nil, false
+	}
+	rows := 0
+	for _, sg := range s.seg.rp.segs.byRoot[s.seg.root] {
+		rows += sg.nRows
+	}
+	s.uqWork += least + len(s.m) + uniqSeekCost
+	if s.uqWork > rows/4 {
+		return nil, false
+	}
+	return s.segEqRowids(idx.colIdx[at], cand[at])
+}
+
+// uniqSeekCost is what one seek costs beside the rows it finds, in rows read
+// to build the conflict index.
+const uniqSeekCost = 64
 
 // uniqCollations maps idx's per-column collations onto the three this index can
 // normalize for, or false.
