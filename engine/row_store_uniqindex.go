@@ -146,7 +146,7 @@ func (s *rowStore) segUniqCandidates(tbl *tableMeta, cols []int, colls []uint8, 
 		rows += sg.nRows
 	}
 	if ti, ok := base.tableOf[s.seg.root]; ok && base.delta != nil {
-		rows += len(base.delta.live[ti])
+		rows += base.delta.live[ti].len()
 		walked += base.delta.eqWalk(ti, cols[at])
 	}
 	s.uqWork += uniqSeekCost + least + walked/uniqWalkShare
