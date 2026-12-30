@@ -226,6 +226,7 @@ func (c *Conn) sessionFor(path string) (*engine.Session, error) {
 			c.ndbs = map[string]*engine.Session{}
 		}
 		c.ndbs[path] = nw
+		nw.SetInterrupt(&c.interrupt)
 	}
 	// Same revalidation main's gets, and for the same reason: another connection
 	// may have committed to this file since this session last looked.
